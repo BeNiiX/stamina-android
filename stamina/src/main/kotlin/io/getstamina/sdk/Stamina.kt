@@ -32,6 +32,19 @@ data class StaminaConfig(
     val webviewUserAgent: String? = null,
     /** Réservé aux wrappers (Flutter, React Native) : valeur de `extras.sdk_platform`. Défaut `android`. */
     val sdkPlatform: String = "android",
+    /**
+     * Environnement du build, pour sortir les builds de test des chiffres (seul `production` compte).
+     * Branchez-y votre propre variable : `BuildConfig.FLAVOR`, `BuildConfig.BUILD_TYPE`… Jeton
+     * `[a-z0-9_-]{1,32}` après normalisation (espaces retirés, minuscules ; `prod` → `production`,
+     * `dev` / `development` → `debug`). Toute valeur autre que `production` (`staging`, `internal`, `qa`…)
+     * compte comme un build de test. Valeur hors format : ignorée avec un avertissement ; valeur vide ou
+     * variable non résolue (`\${…}`) : ignorée en silence.
+     *
+     * `null` (défaut) : meta-data `io.getstamina.environment` du manifeste, sinon détection automatique
+     * (`simulator`, `debug`, `production`). Un build débogable ou sur émulateur ne peut pas se déclarer
+     * `production`.
+     */
+    val environment: String? = null,
 )
 
 data class AttributionResult(
@@ -108,8 +121,16 @@ object Stamina {
 
     @JvmStatic
     @JvmOverloads
-    fun configure(context: Context, apiKey: String, deviceUserId: String? = null, customerUserId: String? = null, autoTrackSessions: Boolean = true) {
-        configure(context, StaminaConfig(apiKey = apiKey, deviceUserId = deviceUserId, customerUserId = customerUserId, autoTrackSessions = autoTrackSessions))
+    fun configure(
+        context: Context,
+        apiKey: String,
+        deviceUserId: String? = null,
+        customerUserId: String? = null,
+        autoTrackSessions: Boolean = true,
+        /** Environnement du build (ex. `BuildConfig.FLAVOR`) — voir [StaminaConfig.environment]. */
+        environment: String? = null,
+    ) {
+        configure(context, StaminaConfig(apiKey = apiKey, deviceUserId = deviceUserId, customerUserId = customerUserId, autoTrackSessions = autoTrackSessions, environment = environment))
     }
 
     /** L'id anonyme à partager avec RevenueCat (`Purchases.logIn`). */
@@ -198,7 +219,7 @@ object Stamina {
     /** Vérification de connectivité (fonctionne même SDK désactivé). */
     suspend fun sendTestEvent(): TestResult = requireClient()?.onThread { sendTestEvent() } ?: TestResult(false, "Stamina.configure() must be called first")
 
-    /** Diagnostic : signaux collectés. */
+    /** Diagnostic : signaux collectés, dont `environment` (valeur résolue, celle envoyée au serveur). */
     suspend fun deviceInfo(): Map<String, Any?> = requireClient()?.onThread { deviceInfo() } ?: emptyMap()
 
     /** Vide la file immédiatement (remet le backoff à zéro). */

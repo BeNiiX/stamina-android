@@ -1,4 +1,4 @@
-// Scénarios de conformité S1…S9 (stamina-sdk-conformance/scenarios.md) — mêmes vérifications que les
+// Scénarios de conformité S1…S10 (stamina-sdk-conformance/scenarios.md) — mêmes vérifications que les
 // clients React Native et iOS, sous Robolectric contre le serveur Node (scripts/test.sh le lance).
 package io.getstamina.sdk
 
@@ -78,7 +78,7 @@ class ConformanceTest {
         assertEquals("android", extras.getString("sdk_platform"))
         assertEquals(BuildConfig.SDK_VERSION, extras.getString("sdk_version"))
         assertEquals("1.0.0", extras.getString("app_version"))
-        assertEquals("production", extras.getString("environment"))
+        assertEquals("environnement détecté (D)", signals.detected, extras.getString("environment"))
         assertEquals(signals.adId, b.getString("gaid"))
         assertEquals("utm_source=stamina&slug=conf&click_id=c1", b.getString("install_referrer"))
         assertTrue(b.isNull("adservices_token"))
@@ -212,5 +212,110 @@ class ConformanceTest {
         val sizes = server.calls("/v1/sdk/events").map { server.body(it).getJSONArray("events").length() }
         assertEquals("lots $sizes", listOf(100, 100, 50), sizes)
         assertNotNull(sizes)
+    }
+
+    // ── S10 : environnement du build (docs/13-SPEC-SDK.md §13) ─────────────
+
+    private data class Sent(val install: String?, val events: String?, val identify: String?)
+
+    /** Un cycle complet sur un appareil neuf : configure(environment), un événement, un identify. */
+    private fun sendWith(environment: String?): Sent {
+        runBlocking { Stamina.destroy() }
+        storage.clear()
+        server.reset()
+        Stamina.configure(app, StaminaConfig(apiKey = apiKey, endpoint = server.base, environment = environment))
+        sleep(400)
+        Stamina.sendEvent("login")
+        Stamina.setCustomerUserId("user_42")
+        sleep(500)
+        val installs = server.calls("/v1/sdk/install")
+        assertEquals("un install", 1, installs.size)
+        val batches = server.calls("/v1/sdk/events").map { server.body(it) }
+        assertTrue("au moins un lot", batches.isNotEmpty())
+        val envs = batches.map { it.str("environment") }.toSet()
+        assertEquals("même environment sur tous les lots $envs", 1, envs.size)
+        val identify = server.calls("/v1/sdk/identify").map { server.body(it) }.first { it.has("customer_user_id") }
+        return Sent(server.body(installs[0]).getJSONObject("extras").str("environment"), envs.first(), identify.str("environment"))
+    }
+
+    private fun assertAll(expected: String, sent: Sent, label: String) {
+        assertEquals("$label : extras.environment de l'install", expected, sent.install)
+        assertEquals("$label : environment du lot d'événements", expected, sent.events)
+        assertEquals("$label : environment de l'identify", expected, sent.identify)
+    }
+
+    @Test fun s10a_explicitNormalized() {
+        assertAll("staging", sendWith(" Staging "), "\" Staging \"")
+    }
+
+    @Test fun s10b_aliases() {
+        val d = signals.detected
+        assertAll("debug", sendWith("dev"), "dev")
+        assertAll("debug", sendWith("Development"), "Development")
+        // « prod » vaut « production » : refusé par le garde-fou sur un build de test…
+        assertAll(d, sendWith("prod"), "prod sur build $d")
+        // … et accepté tel quel sur un build de production.
+        signals.detected = "production"
+        signals.buildSetting = "staging"
+        assertAll("production", sendWith("prod"), "prod sur build production")
+    }
+
+    @Test fun s10c_invalidIgnored() {
+        val d = signals.detected
+        for (bad in listOf("pré prod!", "", "\$(STAMINA_ENVIRONMENT)", "\${staminaEnvironment}", "x".repeat(33))) {
+            assertAll(d, sendWith(bad), "\"$bad\"")
+        }
+    }
+
+    @Test fun s10d_guardProduction() {
+        for (d in listOf("debug", "simulator")) {
+            signals.detected = d
+            signals.buildSetting = null
+            assertAll(d, sendWith("production"), "production explicite sur $d")
+            signals.buildSetting = "production"
+            assertAll(d, sendWith(null), "production du manifeste sur $d")
+        }
+    }
+
+    @Test fun s10e_defaultDetected() {
+        val d = signals.detected
+        assertAll(d, sendWith(null), "sans option")
+        val info = runBlocking { Stamina.deviceInfo() }
+        assertEquals("diagnostic", d, info["environment"])
+    }
+
+    /** Niveau 2 : la meta-data du manifeste sert quand rien n'est passé à configure(), et cède à l'explicite. */
+    @Test fun s10_manifestLevel() {
+        signals.detected = "production" // piste de test du Play Store : rien ne la distingue sur l'appareil
+        signals.buildSetting = " Internal "
+        assertAll("internal", sendWith(null), "manifeste")
+        assertEquals("diagnostic", "internal", runBlocking { Stamina.deviceInfo() }["environment"])
+        assertAll("qa", sendWith("qa"), "explicite > manifeste")
+        signals.buildSetting = "\${staminaEnvironment}"
+        assertAll("production", sendWith(null), "placeholder non résolu")
+    }
+
+    /** Recalculé à chaque configure(), jamais persisté. */
+    @Test fun s10_recomputedNotPersisted() {
+        assertAll("staging", sendWith("staging"), "premier configure")
+        assertFalse("rien de persisté", Keys.all.any { storage.get(it) == "staging" })
+        runBlocking { Stamina.destroy() }
+        server.reset()
+        configure(); sleep(300)
+        Stamina.sendEvent("login"); sleep(500)
+        val batch = server.body(server.calls("/v1/sdk/events").last())
+        assertEquals("second configure sans option", signals.detected, batch.str("environment"))
+    }
+
+    /** Lecture réelle de la meta-data par DeviceSignals (PackageManager de Robolectric). */
+    @Test fun s10_manifestMetaDataRead() {
+        val real = DeviceSignals(app)
+        assertEquals("absente", null, real.buildSettingEnvironment())
+        val info = org.robolectric.Shadows.shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName).applicationInfo!!
+        info.metaData = android.os.Bundle().apply { putString(BuildEnvironment.META_ENVIRONMENT, "internal") }
+        assertEquals("internal", real.buildSettingEnvironment())
+        info.metaData = android.os.Bundle().apply { putInt(BuildEnvironment.META_ENVIRONMENT, 42) } // android:value="42" est typé Int
+        assertEquals("42", real.buildSettingEnvironment())
+        assertTrue(real.detectedEnvironment() in setOf("production", "debug", "simulator"))
     }
 }

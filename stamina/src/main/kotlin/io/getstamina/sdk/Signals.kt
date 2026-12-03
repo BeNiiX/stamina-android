@@ -37,8 +37,6 @@ internal data class CollectedSignals(
     var timezone: String? = null,
     var appVersion: String? = null,
     var appBuild: String? = null,
-    /** « production », « debug » ou « simulator » : le dashboard ne compte que la production. */
-    var environment: String? = null,
     var bundleId: String? = null,
     var webViewUserAgent: String? = null,
     var vendorId: String? = null,
@@ -54,6 +52,10 @@ internal interface SignalsProviding {
     suspend fun requestTrackingAuthorization(): TrackingStatus
     /** GAID si le suivi n'est pas limité et non tout-à-zéro, sinon null. */
     suspend fun advertisingId(): String?
+    /** Environnement détecté automatiquement : `simulator`, `debug` ou `production` (§13, niveau 3). */
+    fun detectedEnvironment(): String
+    /** Valeur brute de la meta-data `io.getstamina.environment` du manifeste de l'app, ou null (§13, niveau 2). */
+    fun buildSettingEnvironment(): String?
 }
 
 internal class DeviceSignals(context: Context) : SignalsProviding {
@@ -80,7 +82,6 @@ internal class DeviceSignals(context: Context) : SignalsProviding {
             @Suppress("DEPRECATION")
             s.appBuild = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()).toString()
         } catch (_: PackageManager.NameNotFoundException) {}
-        s.environment = buildEnvironment()
         s.bundleId = context.packageName
         s.webViewUserAgent = withTimeoutOrNull(4_000) { withContext(Dispatchers.IO) { runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull() } }
         s.vendorId = runCatching { Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) }.getOrNull()
@@ -105,21 +106,33 @@ internal class DeviceSignals(context: Context) : SignalsProviding {
         }
     }
 
-    /** Referrer posé par le Play Store à l'installation (slug + click_id du lien de tracking). */
     /**
-     * Origine du build. Les pistes de test du Play Store (interne, fermée) sont des builds release
-     * signés par Google : rien ne les distingue de la production côté appareil.
+     * Origine du build, détectée. Les pistes de test du Play Store (interne, fermée) sont des builds
+     * release signés par Google : rien ne les distingue de la production côté appareil, d'où la
+     * meta-data `io.getstamina.environment` et l'option `environment` (voir BuildEnvironment).
      */
+    override fun detectedEnvironment(): String = buildEnvironment()
+
+    /** `android:value` peut être typé par Android (`"1"` → Int) : on relit la valeur quelle que soit sa forme. */
+    override fun buildSettingEnvironment(): String? = try {
+        @Suppress("DEPRECATION")
+        context.packageManager.getApplicationInfo(context.packageName, PackageManager.GET_META_DATA)
+            .metaData?.get(BuildEnvironment.META_ENVIRONMENT)?.toString()
+    } catch (_: Throwable) {
+        null
+    }
+
     private fun buildEnvironment(): String {
         val emulator = Build.FINGERPRINT.startsWith("generic") || Build.FINGERPRINT.contains("emulator") ||
             Build.MODEL.contains("Emulator") || Build.MODEL.contains("Android SDK built for") ||
             Build.HARDWARE.contains("goldfish") || Build.HARDWARE.contains("ranchu") ||
             Build.PRODUCT.contains("sdk_gphone")
-        if (emulator) return "simulator"
+        if (emulator) return BuildEnvironment.SIMULATOR
         val debuggable = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-        return if (debuggable) "debug" else "production"
+        return if (debuggable) BuildEnvironment.DEBUG else BuildEnvironment.PRODUCTION
     }
 
+    /** Referrer posé par le Play Store à l'installation (slug + click_id du lien de tracking). */
     private suspend fun readInstallReferrer(): String? = suspendCancellableCoroutine { cont ->
         val client = InstallReferrerClient.newBuilder(context).build()
         var settled = false

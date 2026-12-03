@@ -64,11 +64,58 @@ Stamina.linkRevenueCat(RevenueCatBridge)   // suspend
 Le GAID part avec l'install si le suivi n'est pas limité ; s'il n'était pas disponible à ce moment-là,
 le SDK le relit au retour au premier plan et le rattache à l'install, une seule fois.
 
+### Environnement : garder les builds de test hors des chiffres
+
+Le SDK envoie l'environnement du build avec l'install, chaque lot d'événements et chaque `identify` ; le
+dashboard ne compte que `production`. Sans rien régler, il est détecté : `simulator` (émulateur), `debug`
+(build débogable), sinon `production`.
+
+**Une piste de test du Play Store (interne, fermée, ouverte) est un build release signé par Google : rien ne
+la distingue de la production sur l'appareil.** Pour la sortir des chiffres, comme un build de recette,
+déclarez l'environnement, de préférence dans le build :
+
+```kotlin
+// app/build.gradle.kts — par buildType…
+android {
+    defaultConfig { manifestPlaceholders["staminaEnvironment"] = "production" }
+    buildTypes {
+        getByName("debug") { manifestPlaceholders["staminaEnvironment"] = "debug" }
+        create("staging") { manifestPlaceholders["staminaEnvironment"] = "staging" }
+    }
+    // … ou par flavor (ex. la variante envoyée sur la piste de test interne)
+    productFlavors {
+        create("internal") { manifestPlaceholders["staminaEnvironment"] = "internal" }
+        create("store") { manifestPlaceholders["staminaEnvironment"] = "production" }
+    }
+}
+```
+
+```xml
+<application>
+    <meta-data android:name="io.getstamina.environment" android:value="${staminaEnvironment}" />
+</application>
+```
+
+Ou dans le code, qui l'emporte sur le manifeste :
+
+```kotlin
+Stamina.configure(this, StaminaConfig(apiKey = "stam_android_live_…", environment = BuildConfig.FLAVOR))
+```
+
+Valeur : un jeton `[a-z0-9_-]`, 32 caractères au plus, après retrait des espaces et passage en minuscules.
+`prod` vaut `production`, `dev` et `development` valent `debug`. Toute autre valeur (`staging`, `internal`,
+`qa`…) compte comme un build de test. Une valeur hors format est ignorée avec un avertissement `STAMINA` dans
+Logcat ; une valeur vide ou un placeholder non résolu (`${…}`) est ignoré en silence. Dans les deux cas le SDK
+passe au niveau suivant (code → manifeste → détection).
+
+Garde-fou : un build débogable ou sur émulateur ne peut pas se déclarer `production` : la valeur est ignorée
+avec un avertissement et le SDK passe au niveau suivant (au bout, la valeur détectée `debug` ou `simulator`). `Stamina.deviceInfo()["environment"]` donne la valeur retenue.
+
 ## API
 
 | Méthode | Rôle |
 |---|---|
-| `configure(context, apiKey, …)` / `configure(context, StaminaConfig)` | Init non bloquante, idempotente |
+| `configure(context, apiKey, …)` / `configure(context, StaminaConfig)` | Init non bloquante, idempotente ; `environment` facultatif |
 | `deviceUserId()` | Id anonyme persisté (à partager avec RevenueCat) |
 | `sendEvent(name, subtype?, params?)` | Événement ; `revenue`/`price` + `currency` pour le revenu |
 | `trackOnboardingStep(step, stepIndex?, params?)` | Étape d'onboarding typée |
@@ -97,8 +144,9 @@ SDK garde son identité).
 scripts/test.sh    # serveur de conformité + ./gradlew :stamina:testDebugUnitTest (Robolectric, JDK d'Android Studio)
 ```
 
-Tests : 5 unitaires (`EventsTest`) + 9 scénarios de conformité (`ConformanceTest`, faux signaux, vrai
-cycle de vie d'activité Robolectric). L'Install Referrer réel n'existe que pour une installation faite
+Tests : 14 unitaires (`EventsTest`, `BuildEnvironmentTest`) + 17 tests de conformité (`ConformanceTest`,
+scénarios S1 à S10, faux signaux, vrai cycle de vie d'activité Robolectric). Si le port 4999 est déjà pris
+par un autre serveur de conformité : `CONFORMANCE_PORT=5471 scripts/test.sh`. L'Install Referrer réel n'existe que pour une installation faite
 par le Play Store (piste de test interne) : un APK sideloadé donne `null`.
 
 ## Licence

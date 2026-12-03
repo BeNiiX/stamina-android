@@ -10,11 +10,15 @@ internal class FakeSignals : SignalsProviding {
     var att = TrackingStatus.AUTHORIZED
     var adId: String? = "AAAAAAAA-1111-2222-3333-444444444444"
     var installReferrer: String? = "utm_source=stamina&slug=conf&click_id=c1"
+    /** `D` de S10 : l'environnement détecté par le cadre de test (`debug` ou `simulator`). */
+    var detected: String = "debug"
+    /** Meta-data `io.getstamina.environment` simulée (valeur brute, non normalisée). */
+    var buildSetting: String? = null
 
     override suspend fun collect() = CollectedSignals(
         osVersion = "15", deviceModel = "SM-S918B", manufacturer = "samsung",
         screenW = 412, screenH = 915, screenScale = 2.625, colorScheme = "light",
-        locale = "fr-FR", timezone = "Europe/Paris", appVersion = "1.0.0", appBuild = "1", environment = "production", bundleId = "io.getstamina.conformance",
+        locale = "fr-FR", timezone = "Europe/Paris", appVersion = "1.0.0", appBuild = "1", bundleId = "io.getstamina.conformance",
         webViewUserAgent = "Mozilla/5.0 (conformance WebView)", vendorId = "ANDROID-ID-CONFORMANCE",
         installReferrer = installReferrer, attStatus = att, advertisingId = advertisingId(),
     )
@@ -22,6 +26,8 @@ internal class FakeSignals : SignalsProviding {
     override fun trackingStatus() = att
     override suspend fun requestTrackingAuthorization() = att
     override suspend fun advertisingId(): String? = if (att == TrackingStatus.AUTHORIZED) adId else null
+    override fun detectedEnvironment(): String = detected
+    override fun buildSettingEnvironment(): String? = buildSetting
 }
 
 /** Client HTTP du serveur de conformité (../../stamina-sdk-conformance/server.js). */

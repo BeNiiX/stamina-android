@@ -41,6 +41,8 @@ internal class StaminaClient(context: Context) {
     private var config: StaminaConfig? = null
     private var deviceUserId: String? = null
     private var sessionsEnabled = true
+    /** Environnement du build (§13) : recalculé à chaque configure(), jamais persisté. */
+    private var environment: String? = null
 
     private var flushing = false
     private var flushFailCount = 0
@@ -73,6 +75,7 @@ internal class StaminaClient(context: Context) {
         installRetry?.cancel(); installRetry = null
 
         this.config = config
+        environment = resolveEnvironment(config.environment)
         val endpoints = config.endpoint?.let { listOf(it.trimEnd('/')) } ?: Transport.DEFAULT_ENDPOINTS
         transport = Transport(apiKey, endpoints, userAgent())
         disabled = storage.get(Keys.DISABLED) == "1"
@@ -113,6 +116,17 @@ internal class StaminaClient(context: Context) {
         deviceUserId = id
         return id
     }
+
+    /** §13 : explicite > meta-data du manifeste > détection. Ne lève jamais. */
+    private fun resolveEnvironment(explicit: String?): String? = try {
+        BuildEnvironment.resolve(explicit, signals.buildSettingEnvironment(), signals.detectedEnvironment())
+    } catch (e: Throwable) {
+        Log.warn("environment: résolution impossible ($e)")
+        null
+    }
+
+    /** Ajoute `environment` au premier niveau d'un corps events / identify. */
+    private fun JSONObject.withEnvironment(): JSONObject = apply { environment?.let { put("environment", it) } }
 
     private fun userAgent(): String =
         "Stamina-Android/${BuildConfig.SDK_VERSION} (${app.packageName}; Android ${Build.VERSION.RELEASE})"
@@ -193,7 +207,7 @@ internal class StaminaClient(context: Context) {
                 if (queue.isEmpty()) return
                 val batch = queue.take(BATCH_SIZE)
                 try {
-                    val body = JSONObject().put("device_user_id", currentDeviceUserId()).put("events", JSONArray(batch))
+                    val body = JSONObject().put("device_user_id", currentDeviceUserId()).put("events", JSONArray(batch)).withEnvironment()
                     val res = transport.request("/v1/sdk/events", "POST", body)
                     if (res.ok) {
                         flushFailCount = 0
@@ -253,7 +267,7 @@ internal class StaminaClient(context: Context) {
             .put("sdk_version", BuildConfig.SDK_VERSION)
             .put("app_version", s.appVersion ?: JSONObject.NULL)
             .put("app_build", s.appBuild ?: JSONObject.NULL)
-            .put("environment", s.environment ?: JSONObject.NULL)
+            .put("environment", environment ?: JSONObject.NULL)
             .put("att_status", s.attStatus.wire)
         val payload = JSONObject()
             .put("device_user_id", currentDeviceUserId())
@@ -355,7 +369,7 @@ internal class StaminaClient(context: Context) {
         val transport = transport ?: return
         if (id.isEmpty() || isZeroAdId(id) || disabled) return
         try {
-            val res = transport.request("/v1/sdk/identify", "POST", JSONObject().put("device_user_id", currentDeviceUserId()).put("advertising_id", id))
+            val res = transport.request("/v1/sdk/identify", "POST", JSONObject().put("device_user_id", currentDeviceUserId()).put("advertising_id", id).withEnvironment())
             if (res.ok) {
                 storage.set(Keys.ADVERTISING_ID_SENT, id)
                 storage.remove(Keys.PENDING_ADVERTISING_ID)
@@ -379,7 +393,7 @@ internal class StaminaClient(context: Context) {
         val transport = transport ?: return
         if (customerUserId.isEmpty() || disabled) return
         try {
-            val res = transport.request("/v1/sdk/identify", "POST", JSONObject().put("device_user_id", currentDeviceUserId()).put("customer_user_id", customerUserId))
+            val res = transport.request("/v1/sdk/identify", "POST", JSONObject().put("device_user_id", currentDeviceUserId()).put("customer_user_id", customerUserId).withEnvironment())
             if (res.ok) storage.remove(Keys.PENDING_CUSTOMER_ID) else storage.set(Keys.PENDING_CUSTOMER_ID, customerUserId)
         } catch (_: Throwable) {
             storage.set(Keys.PENDING_CUSTOMER_ID, customerUserId)
@@ -432,7 +446,7 @@ internal class StaminaClient(context: Context) {
             "screen_w" to s.screenW, "screen_h" to s.screenH, "screen_scale" to s.screenScale, "color_scheme" to s.colorScheme,
             "locale" to s.locale, "timezone" to s.timezone, "webview_user_agent" to s.webViewUserAgent,
             "android_id" to s.vendorId, "install_referrer" to s.installReferrer, "has_gaid" to (s.advertisingId != null),
-            "app_version" to s.appVersion, "app_build" to s.appBuild, "environment" to s.environment,
+            "app_version" to s.appVersion, "app_build" to s.appBuild, "environment" to (environment ?: resolveEnvironment(config?.environment)),
         )
     }
 
