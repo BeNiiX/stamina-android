@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 — 2026-11-06
+## 1.1.0 — 2026-12-03
 
 - `extras.environment` envoyé avec l'install : `production`, `debug` (build débogable) ou `simulator`. Le
   dashboard ne compte que la production.
